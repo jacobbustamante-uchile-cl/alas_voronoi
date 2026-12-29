@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>Generador SVG - Avión Voronoi</title>
+  <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+  <script src="https://cdn.jsdelivr.net/npm/d3-delaunay@6"></script>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #f4f4f9;
+      margin: 0;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      color: #222;
+    }
+    .controls {
+      background: #fff;
+      padding: 15px 25px;
+      border-radius: 10px;
+      box-shadow: 0 2px 10px rgba(0,0,0,0.08);
+      display: flex;
+      gap: 20px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-bottom: 20px;
+    }
+    .control-group {
+      display: flex;
+      flex-direction: column;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    button {
+      background: #1a73e8;
+      color: white;
+      border: none;
+      padding: 10px 18px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 14px;
+    }
+    button:hover { background: #1557b0; }
+    button.secondary { background: #e8eaed; color: #333; }
+    button.secondary:hover { background: #dadce0; }
+    #canvas-container {
+      background: #fff;
+      padding: 20px;
+      border-radius: 10px;
+      box-shadow: 0 2px 10px rgba(0,0,0,0.08);
+    }
+    svg {
+      max-width: 100%;
+      height: auto;
+      display: block;
+    }
+  </style>
+</head>
+<body>
+
+  <div class="controls">
+    <div class="control-group">
+      <label for="density">Celdas por ala: <span id="densityVal">130</span></label>
+      <input type="range" id="density" min="40" max="300" value="130">
+    </div>
+    <div class="control-group">
+      <label for="bias">Concentración en la punta: <span id="biasVal">2.2</span></label>
+      <input type="range" id="bias" min="1" max="3.5" step="0.1" value="2.2">
+    </div>
+    <div class="control-group">
+      <label for="stroke">Grosor línea (px): <span id="strokeVal">1.2</span></label>
+      <input type="range" id="stroke" min="0.5" max="3" step="0.1" value="1.2">
+    </div>
+    <button class="secondary" onclick="generate()">Regenerar</button>
+    <button onclick="downloadSVG()">Descargar SVG</button>
+  </div>
+
+  <div id="canvas-container">
+    <svg id="plane-svg" viewBox="0 0 1000 840" width="800" height="672" xmlns="http://www.w3.org/2000/svg"></svg>
+  </div>
+
+  <script>
+    // Geometría exacta basada en tu imagen (ala superior e inferior simétricas)
+    // Eje central en y = 420
+    const nose = [50, 420];
+    const topLeading = [650, 20];
+    const topWingtip = [950, 45];
+    const tailCenter = [910, 420];
+    const bottomWingtip = [950, 795];
+    const bottomLeading = [650, 820];
+
+    const topPoly = [nose, topLeading, topWingtip, tailCenter];
+
+    function pointInPolygon(point, vs) {
+      const x = point[0], y = point[1];
+      let inside = false;
+      for (let i = 0, j = vs.length - 1; i < vs.length; j = i++) {
+        const xi = vs[i][0], yi = vs[i][1];
+        const xj = vs[j][0], yj = vs[j][1];
+        const intersect = ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi);
+        if (intersect) inside = !inside;
+      }
+      return inside;
+    }
+
+    function generate() {
+      const svg = document.getElementById('plane-svg');
+      svg.innerHTML = '';
+
+      const numPoints = parseInt(document.getElementById('density').value);
+      const bias = parseFloat(document.getElementById('bias').value);
+      const strokeW = parseFloat(document.getElementById('stroke').value);
+
+      document.getElementById('densityVal').textContent = numPoints;
+      document.getElementById('biasVal').textContent = bias.toFixed(1);
+      document.getElementById('strokeVal').textContent = strokeW.toFixed(1);
+
+      // Generar semillas dentro del ala superior con sesgo hacia la punta (morro)
+      let points = [];
+      let attempts = 0;
+      while (points.length < numPoints && attempts < 20000) {
+        attempts++;
+        const t = Math.pow(Math.random(), bias); // Más puntos cerca de t=0 (punta)
+        const x = nose[0] + t * (topWingtip[0] - nose[0]);
+        const y = 20 + Math.random() * 400;
+        if (pointInPolygon([x, y], topPoly)) {
+          points.push([x, y]);
+        }
+      }
+
+      // 2 pasadas de relajación de Lloyd para celdas más limpias y homogéneas
+      for (let iter = 0; iter < 2; iter++) {
+        const delaunay = d3.Delaunay.from(points);
+        const voronoi = delaunay.voronoi([50, 20, 950, 420]);
+        const nextPoints = [];
+        for (let i = 0; i < points.length; i++) {
+          const cell = voronoi.cellPolygon(i);
+          if (!cell) continue;
+          const c = d3.polygonCentroid(cell);
+          if (pointInPolygon(c, topPoly)) nextPoints.push(c);
+          else nextPoints.push(points[i]);
+        }
+        points = nextPoints;
+      }
+
+      // Calcular Voronoi final para el ala superior
+      const delaunay = d3.Delaunay.from(points);
+      const voronoi = delaunay.voronoi([40, 10, 960, 420]);
+
+      const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+      const clipTop = document.createElementNS('http://www.w3.org/2000/svg', 'clipPath');
+      clipTop.id = 'clip-top';
+      const polyClip = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+      polyClip.setAttribute('points', topPoly.map(p => p.join(',')).join(' '));
+      clipTop.appendChild(polyClip);
+      defs.appendChild(clipTop);
+      svg.appendChild(defs);
+
+      // Grupo superior (Voronoi recortado al ala)
+      const gTop = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+      gTop.setAttribute('clip-path', 'url(#clip-top)');
+      gTop.setAttribute('fill', 'none');
+      gTop.setAttribute('stroke', '#111827');
+      gTop.setAttribute('stroke-width', strokeW);
+      gTop.setAttribute('stroke-linejoin', 'round');
+
+      for (let i = 0; i < points.length; i++) {
+        const cell = voronoi.cellPolygon(i);
+        if (!cell) continue;
+        const path = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+        path.setAttribute('points', cell.map(p => p.map(v => v.toFixed(2)).join(',')).join(' '));
+        gTop.appendChild(path);
+      }
+      svg.appendChild(gTop);
+
+      // Espejo exacto para el ala inferior (simetría perfecta)
+      const gBottom = gTop.cloneNode(true);
+      gBottom.setAttribute('transform', 'translate(0, 840) scale(1, -1)');
+      svg.appendChild(gBottom);
+
+      // Contorno exterior y línea central simple
+      const outline = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+      outline.setAttribute('points', [nose, topLeading, topWingtip, tailCenter, bottomWingtip, bottomLeading].map(p => p.join(',')).join(' '));
+      outline.setAttribute('fill', 'none');
+      outline.setAttribute('stroke', '#000000');
+      outline.setAttribute('stroke-width', strokeW * 1.4);
+      outline.setAttribute('stroke-linejoin', 'round');
+      svg.appendChild(outline);
+
+      const spine = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      spine.setAttribute('x1', nose[0]);
+      spine.setAttribute('y1', nose[1]);
+      spine.setAttribute('x2', tailCenter[0]);
+      spine.setAttribute('y2', tailCenter[1]);
+      spine.setAttribute('stroke', '#000000');
+      spine.setAttribute('stroke-width', strokeW * 1.4);
+      svg.appendChild(spine);
+    }
+
+    function downloadSVG() {
+      const svgEl = document.getElementById('plane-svg');
+      const serializer = new XMLSerializer();
+      const source = serializer.serializeToString(svgEl);
+      const blob = new Blob([source], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'avion_voronoi.svg';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    }
+
+    document.getElementById('density').addEventListener('input', generate);
+    document.getElementById('bias').addEventListener('input', generate);
+    document.getElementById('stroke').addEventListener('input', generate);
+
+    generate();
+  </script>
+</body>
+</html>
